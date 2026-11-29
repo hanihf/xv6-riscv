@@ -50,3 +50,4 @@ void *malloc(uint);
 void free(void *);
 struct pinfo;
 int getprocs(struct pinfo *buf, int max);
+int setsjf(int burst, int confidence);

@@ -79,6 +79,7 @@ void            panic(char*) __attribute__((noreturn));
 void            printkinit(void);
 
 // proc.c
+void            mlfq_age_tick(uint now);
 int             getprocs(uint64 buf, int max);
 int             cpuid(void);
 void            kexit(int);

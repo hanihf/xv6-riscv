@@ -121,3 +121,22 @@ sys_getprocs(void)
   argint(1, &max);
   return getprocs(buf, max);
 }
+
+uint64
+sys_setsjf(void)
+{
+  int burst;
+  int confidence;
+  argint(0, &burst);
+  argint(1, &confidence);
+
+  if (burst <= 0 || confidence < 0 || confidence > 100)
+    return -1;
+
+  struct proc *p = myproc();
+  acquire(&p->lock);
+  p->burst_time = burst;
+  p->confidence = confidence;
+  release(&p->lock);
+  return 0;
+}

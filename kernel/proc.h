@@ -20,6 +20,7 @@ struct context {
 
 // Per-CPU state.
 struct cpu {
+  uint rng_state;
   struct proc *proc;      // The process running on this cpu, or null.
   struct context context; // swtch() here to enter scheduler().
   int noff;               // Depth of push_off() nesting.
@@ -84,6 +85,12 @@ struct proc {
 
   // p->lock must be held when using these:
   enum procstate state; // Process state
+  int queue_level;
+  uint queue_enter_tick;
+  int rr_ticks;
+  int wait_ticks;
+  int burst_time;
+  int confidence;
   void *chan;           // If non-zero, sleeping on chan
   int killed;           // If non-zero, have been killed
   int xstate;           // Exit status to be returned to parent's wait

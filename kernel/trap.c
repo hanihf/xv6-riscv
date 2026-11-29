@@ -1,3 +1,4 @@
+static void handle_timer_tick(void);
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -83,7 +84,7 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if (which_dev == 2)
-    yield();
+    handle_timer_tick();
 
   prepare_return();
 
@@ -155,7 +156,7 @@ kerneltrap()
 
   // give up the CPU if this is a timer interrupt.
   if (which_dev == 2 && myproc() != 0)
-    yield();
+    handle_timer_tick();
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -168,7 +169,10 @@ clockintr()
 {
   if (cpuid() == 0) {
     acquire(&tickslock);
-    ticks++;
+    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
+#ifdef SCHED_MLFQ
+    mlfq_age_tick(ticks);
+#endif
     wakeup(&ticks);
     release(&tickslock);
   }
@@ -217,4 +221,27 @@ devintr()
   } else {
     return 0;
   }
+}
+
+static void
+handle_timer_tick(void)
+{
+#ifdef SCHED_MLFQ
+  struct proc *p = myproc();
+  int should_yield = 1;
+
+  acquire(&p->lock);
+  if (p->queue_level == 1) {
+    p->rr_ticks++;
+    should_yield = (p->rr_ticks >= RR_QUANTUM);
+  } else if (p->queue_level == 3) {
+    should_yield = 0;
+  }
+  release(&p->lock);
+
+  if (should_yield)
+    yield();
+#else
+  yield();
+#endif
 }

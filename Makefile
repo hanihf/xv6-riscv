@@ -64,6 +64,8 @@ OBJDUMP = $(TOOLPREFIX)objdump
 DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
 
 CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
+SCHEDULER ?= RR
+CFLAGS += -DSCHED_$(SCHEDULER)
 CFLAGS += $(DETFLAGS)
 CFLAGS += -march=rv64gc
 CFLAGS += -std=gnu99
@@ -134,6 +136,9 @@ UPROGS=\
 	$U/_cat\
   $U/_ps\
   $U/_pstest\
+  $U/_mlfqtest\
+  $U/_fcfstest\
+  $U/_rrtest\
 	$U/_echo\
 	$U/_forktest\
 	$U/_grep\

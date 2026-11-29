@@ -26,11 +26,12 @@ main(void)
     exit(1);
   }
 
-  printf("PID\tPPID\tSTATE\tSIZE\tNAME\n");
+  printf("PID\tPPID\tSTATE\tSIZE\tQUEUE\tWAIT\tBURST\tCONF\tNAME\n");
   for (int i = 0; i < count; i++) {
     struct pinfo *p = &processes[i];
-    printf("%d\t%d\t%s\t%lu\t%s\n",
-           p->pid, p->ppid, state_name(p->state), p->sz, p->name);
+    printf("%d\t%d\t%s\t%lu\t%d\t%d\t%d\t%d\t%s\n",
+           p->pid, p->ppid, state_name(p->state), p->sz, p->queue_level,
+           p->wait_ticks, p->burst_time, p->confidence, p->name);
   }
   exit(0);
 }

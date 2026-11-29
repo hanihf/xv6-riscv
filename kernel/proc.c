@@ -125,6 +125,11 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->wait_ticks = 0;
+  p->burst_time = 2;
+  p->confidence = 50;
+  p->rr_ticks = 0;
+  p->queue_level = 3;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -223,9 +228,11 @@ userinit(void)
 
   p = allocproc();
   initproc = p;
+  p->queue_level = 1;
 
   p->cwd = namei("/");
 
+  p->queue_enter_tick = __atomic_load_n(&ticks, __ATOMIC_RELAXED);
   p->state = RUNNABLE;
 
   release(&p->lock);
@@ -299,6 +306,7 @@ kfork(void)
   release(&wait_lock);
 
   acquire(&np->lock);
+  np->queue_enter_tick = __atomic_load_n(&ticks, __ATOMIC_RELAXED);
   np->state = RUNNABLE;
   release(&np->lock);
 
@@ -426,6 +434,10 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+#ifdef SCHED_MLFQ
+static inline struct proc *mlfq_pick_sjf(struct cpu *c);
+#endif
+
 void
 scheduler(void)
 {
@@ -433,6 +445,9 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+#ifdef SCHED_MLFQ
+  int rr_next = 0;
+#endif
   for (;;) {
     // The most recent process to run may have had interrupts
     // turned off; enable them to avoid a deadlock if all
@@ -443,13 +458,63 @@ scheduler(void)
     intr_off();
 
     int found = 0;
+#ifdef SCHED_MLFQ
+    p = 0;
+    for (int offset = 0; offset < NPROC; offset++) {
+      int slot = (rr_next + offset) % NPROC;
+      struct proc *candidate = &proc[slot];
+      acquire(&candidate->lock);
+      if (candidate->state == RUNNABLE && candidate->queue_level == 1) {
+        p = candidate;
+        rr_next = (slot + 1) % NPROC;
+        break;
+      }
+      release(&candidate->lock);
+    }
+
+    if (p == 0)
+      p = mlfq_pick_sjf(c);
+
+    if (p == 0) {
+      struct proc *oldest = 0;
+      uint oldest_tick = 0;
+      int oldest_pid = 0;
+
+      for (struct proc *candidate = proc; candidate < &proc[NPROC]; candidate++) {
+        acquire(&candidate->lock);
+        if (candidate->state == RUNNABLE && candidate->queue_level == 3) {
+          uint entered = candidate->queue_enter_tick;
+          if (oldest == 0 || (int)(entered - oldest_tick) < 0) {
+            oldest = candidate;
+            oldest_tick = entered;
+            oldest_pid = candidate->pid;
+          }
+        }
+        release(&candidate->lock);
+      }
+
+      if (oldest != 0) {
+        acquire(&oldest->lock);
+        if (oldest->state == RUNNABLE && oldest->queue_level == 3 &&
+            oldest->pid == oldest_pid && oldest->queue_enter_tick == oldest_tick)
+          p = oldest;
+        else
+          release(&oldest->lock);
+      }
+    }
+
+    if (p != 0) {
+#else
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
+#endif
       if (p->state == RUNNABLE) {
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
         p->state = RUNNING;
+        p->wait_ticks = 0;
+        p->rr_ticks = 0;
         c->proc = p;
         swtch(&c->context, &p->context);
 
@@ -503,6 +568,7 @@ yield(void)
 {
   struct proc *p = myproc();
   acquire(&p->lock);
+  p->queue_enter_tick = __atomic_load_n(&ticks, __ATOMIC_RELAXED);
   p->state = RUNNABLE;
   sched();
   release(&p->lock);
@@ -588,6 +654,7 @@ wakeup(void *chan)
       // If this waiting process has gotten so far as to actually
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
+        p->queue_enter_tick = __atomic_load_n(&ticks, __ATOMIC_RELAXED);
         p->state = RUNNABLE;
       }
     }
@@ -612,6 +679,7 @@ kkill(int pid)
       p->killed = 1;
       if (p->state == SLEEPING) {
         // Wake process from sleep().
+        p->queue_enter_tick = __atomic_load_n(&ticks, __ATOMIC_RELAXED);
         p->state = RUNNABLE;
       }
       release(&p->lock);
@@ -727,6 +795,10 @@ getprocs(uint64 buf, int max)
     info.pid = p->pid;
     info.ppid = p->parent ? p->parent->pid : 0;
     info.state = p->state;
+    info.queue_level = p->queue_level;
+    info.wait_ticks = p->wait_ticks;
+    info.burst_time = p->burst_time;
+    info.confidence = p->confidence;
     info.sz = p->sz;
     safestrcpy(info.name, p->name, sizeof(info.name));
     release(&p->lock);
@@ -741,3 +813,79 @@ getprocs(uint64 buf, int max)
 
   return count;
 }
+
+#ifdef SCHED_MLFQ
+static inline uint
+mlfq_random100(struct cpu *c)
+{
+  c->rng_state = 1664525U * c->rng_state + 1013904223U;
+  return (c->rng_state >> 16) % 100U;
+}
+#endif
+
+#ifdef SCHED_MLFQ
+static inline struct proc *
+mlfq_pick_sjf(struct cpu *c)
+{
+  struct candidate {
+    int slot;
+    int pid;
+    int burst;
+    int confidence;
+  };
+  struct candidate candidates[NPROC];
+  int count = 0;
+
+  for (int i = 0; i < NPROC; i++) {
+    struct proc *p = &proc[i];
+    acquire(&p->lock);
+    if (p->state == RUNNABLE && p->queue_level == 2) {
+      struct candidate item = {i, p->pid, p->burst_time, p->confidence};
+      release(&p->lock);
+
+      int j = count;
+      while (j > 0 && candidates[j - 1].burst > item.burst) {
+        candidates[j] = candidates[j - 1];
+        j--;
+      }
+      candidates[j] = item;
+      count++;
+    } else {
+      release(&p->lock);
+    }
+  }
+
+  for (int i = 0; i < count; i++) {
+    struct candidate *item = &candidates[i];
+    if (i + 1 < count && (int)mlfq_random100(c) > item->confidence)
+      continue;
+
+    struct proc *p = &proc[item->slot];
+    acquire(&p->lock);
+    if (p->pid == item->pid && p->state == RUNNABLE && p->queue_level == 2)
+      return p;  // Scheduler receives p with its lock held.
+    release(&p->lock);
+  }
+
+  return 0;
+}
+#endif
+
+#ifdef SCHED_MLFQ
+void
+mlfq_age_tick(uint now)
+{
+  for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE && p->queue_level > 1) {
+      p->wait_ticks++;
+      if (p->wait_ticks >= MLFQ_AGE_TICKS) {
+        p->queue_level--;
+        p->wait_ticks = 0;
+        p->queue_enter_tick = now;
+      }
+    }
+    release(&p->lock);
+  }
+}
+#endif
