@@ -139,6 +139,7 @@ UPROGS=\
   $U/_mlfqtest\
   $U/_fcfstest\
   $U/_rrtest\
+  $U/_sjftest\
 	$U/_echo\
 	$U/_forktest\
 	$U/_grep\
